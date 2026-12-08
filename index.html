@@ -85,6 +85,11 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px}
     </div>
 
     <button id="micBtn" class="mic" onclick="voice()">🎤 눌러서 말하기</button>
+    <div id="draftBar" class="row" style="display:none;margin-top:8px">
+      <button onclick="finishDraft()">✅ 입력 완료</button>
+      <button class="ghost" onclick="cancelPending()">취소</button>
+      <span class="hint" style="margin:0">"입력 완료"라고 말해도 됩니다. "마지막 일정 지워"도 가능합니다.</span>
+    </div>
     <label class="hint" style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="voiceOut" checked onchange="localStorage.setItem('voiceOut',this.checked)"> 음성으로 안내 받기</label>
 
     <div style="margin-top:12px">
@@ -146,6 +151,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px}
 const KEY='my-scheduler-v1';
 const WD=['일','월','화','수','목','금','토'];
 let events=[],cur=new Date(),selected='',cat='work',editId=null,confirmDel=null,pending=[],fromVoice=false;
+let draftMode=false,draftDate=null,lastAdded=[];
 let fFam=true,fWork=true;
 const notified=new Set(JSON.parse(sessionStorage.getItem('notified')||'[]'));
 const $=s=>document.querySelector(s);
@@ -223,24 +229,65 @@ function markConflicts(){
 
 /* ---------- 입력 처리 ---------- */
 function setCat(c){cat=c;$('#cFam').classList.toggle('on',c==='fam');$('#cWork').classList.toggle('on',c==='work');}
-function splitItems(text){return text.split(/[,，;\n]|그리고|및/).map(s=>s.trim()).filter(Boolean);}
+function splitItems(text){
+  const ord=/(첫|두|둘|세|셋|네|넷|다섯|여섯|일곱|여덟|아홉|열)\s*번째\s*(일정|건)?|(첫|둘|셋|넷)째\s*(일정|건)?/g;
+  return text.replace(ord,'|').split(/[|,，;\n]|그리고|및/).map(s=>s.trim()).filter(Boolean);
+}
+function sortPending(){pending.sort((a,b)=>(a.date+(a.start||'00:00')).localeCompare(b.date+(b.start||'00:00')));}
+function buildItems(text){
+  const parts=editId?[text]:splitItems(text);
+  let prev=draftDate;
+  const out=[];
+  parts.forEach(seg=>{
+    const p=parseSeg(seg,prev);
+    if(p.hasDate)prev=p.date;
+    // 날짜만 적힌 줄(예: "3월 17일 (화)")은 이후 일정의 날짜로만 쓰고 일정은 만들지 않음
+    if(p.hasDate&&!p.start&&(p.title==='(제목 없음)'||/^[\s()\[\]화수목금토일월]*$/.test(p.title)))return;
+    out.push({id:editId||uid(),date:p.date,start:p.start,end:p.end,title:p.title,cat:FAM_WORDS.test(seg)?'fam':cat,remind:+$('#rm').value});
+  });
+  draftDate=prev;
+  return out;
+}
 function handleInput(text){
   text=(text||'').trim();
   if(!text)return;
-  const parts=editId?[text]:splitItems(text);
   const hasTime=/\d\s*(시|:)/.test(text);
   const hasDateWord=/(\d{1,2}\s*월|\d{1,2}\s*[\/.]\s*\d|오늘|내일|모레|글피|요일)/.test(text);
   if(!editId&&!hasTime&&hasDateWord&&/(요일|며칠|있어|있나|뭐야|언제|확인|알려)/.test(text)){answerQuery(text);return;}
-  let prev=null;
-  const items=parts.map(seg=>{
-    const p=parseSeg(seg,prev);
-    if(p.hasDate)prev=p.date;
-    return {id:editId||uid(),date:p.date,start:p.start,end:p.end,title:p.title,cat:FAM_WORDS.test(seg)?'fam':cat,remind:+$('#rm').value};
-  });
-  if(!items.length)return;
-  items.sort((a,b)=>(a.date+(a.start||'00:00')).localeCompare(b.date+(b.start||'00:00')));
-  pending=items;
+  const items=buildItems(text);
+  lastAdded=items.map(i=>i.id);
+  if(!items.length){if(draftMode)listenDraft();return;}
+  if(editId){pending=items;showConfirm();return;}
+  pending=pending.concat(items);
+  sortPending();
+  if(draftMode){
+    markConflicts();renderConfirm();
+    speak(`${items.length}건 추가했습니다. 계속 말씀하시거나 입력 완료라고 해 주세요.`,()=>listenDraft());
+    return;
+  }
   showConfirm();
+}
+function listenDraft(){listen(handleDraftSpeech);}
+function handleDraftSpeech(t){
+  $('#nl').value=t;
+  if(/(입력\s*완료|완료)/.test(t)){finishDraft();return;}
+  if(/취소/.test(t)){cancelPending();return;}
+  if(/(마지막|방금).*(지워|삭제)/.test(t)){
+    pending=pending.filter(p=>!lastAdded.includes(p.id));lastAdded=[];
+    markConflicts();renderConfirm();
+    speak('마지막으로 말한 일정을 지웠습니다. 계속 말씀해 주세요.',()=>listenDraft());
+    return;
+  }
+  handleInput(t);
+}
+function finishDraft(){
+  draftMode=false;draftDate=null;updateDraftBar();
+  if(!pending.length){note('입력된 일정이 없습니다.');speak('입력된 일정이 없습니다.');return;}
+  sortPending();
+  showConfirm();
+}
+function updateDraftBar(){
+  $('#draftBar').style.display=draftMode?'flex':'none';
 }
 function showConfirm(){
   markConflicts();
@@ -270,7 +317,7 @@ function renderConfirm(){
 function toggleCat(i){pending[i].cat=pending[i].cat==='fam'?'work':'fam';renderConfirm();}
 function removeItem(i){pending.splice(i,1);if(!pending.length){cancelPending();return;}markConflicts();renderConfirm();}
 function cancelPending(){
-  pending=[];editId=null;$('#confirm').classList.remove('show');$('#saveBtn') && null;
+  pending=[];editId=null;draftMode=false;draftDate=null;lastAdded=[];updateDraftBar();$('#confirm').classList.remove('show');
   note('취소했습니다.');speak('취소했습니다.');
 }
 function savePending(){
@@ -286,7 +333,7 @@ function savePending(){
   });
   sortEv();persist();
   if(first){selected=first;cur=new Date(first+'T00:00');}
-  pending=[];editId=null;fromVoice=false;
+  pending=[];editId=null;fromVoice=false;draftMode=false;draftDate=null;lastAdded=[];updateDraftBar();
   $('#nl').value='';$('#confirm').classList.remove('show');
   renderAll();
   const msg=`${added}건을 달력에 저장했습니다.${skipped?' 같은 일정 '+skipped+'건은 건너뛰었습니다.':''}`;
@@ -330,13 +377,15 @@ function listen(onText){
       const map={'not-allowed':'마이크 권한이 꺼져 있습니다. 브라우저 설정에서 마이크를 허용해 주세요.','no-speech':'말소리가 들리지 않았습니다. 다시 눌러 주세요.','network':'음성 인식 서버에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.','audio-capture':'마이크를 찾을 수 없습니다.'};
       note(map[e.error]||'음성 인식에 실패했습니다. 다시 시도해 주세요.');
     };
-    r.onend=()=>{btn.classList.remove('listening');btn.textContent='🎤 눌러서 말하기';};
+    r.onend=()=>{btn.classList.remove('listening');btn.textContent=draftMode?'🎙️ 계속 말씀하세요':'🎤 눌러서 말하기';};
     r.start();
   }catch(e){note('음성 인식을 시작할 수 없습니다.');}
 }
 function voice(){
   fromVoice=true;
-  listen(t=>{$('#nl').value=t;handleInput(t);});
+  draftMode=true;
+  updateDraftBar();
+  listen(handleDraftSpeech);
 }
 
 /* ---------- 달력 ---------- */
