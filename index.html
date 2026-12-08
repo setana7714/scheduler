@@ -243,7 +243,7 @@ function buildItems(text){
     if(p.hasDate)prev=p.date;
     // 날짜만 적힌 줄(예: "3월 17일 (화)")은 이후 일정의 날짜로만 쓰고 일정은 만들지 않음
     if(p.hasDate&&!p.start&&(p.title==='(제목 없음)'||/^[\s()\[\]화수목금토일월]*$/.test(p.title)))return;
-    out.push({id:editId||uid(),date:p.date,start:p.start,end:p.end,title:p.title,cat:FAM_WORDS.test(seg)?'fam':cat,remind:+$('#rm').value});
+    out.push({id:editId||uid(),date:p.date,start:p.start,end:p.end,title:p.title,cat:cat,remind:+$('#rm').value});
   });
   draftDate=prev;
   return out;
@@ -308,6 +308,7 @@ function renderConfirm(){
         <div class="t">${dateKo(p.date)} · ${p.start?timeKo(p.start)+(p.end?' ~ '+timeKo(p.end):''):'종일'}
           <span class="badge ${p.cat}" style="cursor:pointer" onclick="toggleCat(${i})">${p.cat==='fam'?'가족':'업무'} ⇄</span>
           ${p.conflict?'<span class="badge warn">⚠ 겹침</span>':''}
+          ${p.cat==='work'&&FAM_WORDS.test(p.title)?'<span class="badge fam" style="cursor:pointer" onclick="toggleCat('+i+')">가족일까요? 누르면 변경</span>':''}
         </div>
         <div class="title">${esc(p.title)}</div>
       </div>
@@ -415,7 +416,7 @@ function renderDay(){
     <div class="item ${e.cat}">
       <div class="bar"></div>
       <div class="body">
-        <div class="t">${e.start?timeKo(e.start)+(e.end?' ~ '+timeKo(e.end):''):'종일'}<span class="badge ${e.cat}">${e.cat==='fam'?'가족':'업무'}</span></div>
+        <div class="t">${e.start?timeKo(e.start)+(e.end?' ~ '+timeKo(e.end):''):'종일'}<span class="badge ${e.cat}" style="cursor:pointer" title="누르면 가족↔업무 변경" onclick="flipEvCat('${e.id}')">${e.cat==='fam'?'가족':'업무'} ⇄</span></div>
         <div class="title">${esc(e.title)}</div>
       </div>
       <div class="acts">
@@ -431,6 +432,10 @@ function startEdit(id){
   $('#nl').value=`${e.date} ${e.start?e.start+(e.end?'~'+e.end:''):''} ${e.title}`.replace(/\s+/g,' ').trim();
   note('수정 중입니다. 입력 확인을 누르면 기존 일정을 바꿉니다.');
   window.scrollTo({top:0,behavior:'smooth'});
+}
+function flipEvCat(id){
+  events=events.map(e=>e.id===id?{...e,cat:e.cat==='fam'?'work':'fam'}:e);
+  persist();renderAll();note('분류를 바꿨습니다.');setTimeout(()=>note(''),2000);
 }
 function askDel(id){
   if(confirmDel!==id){confirmDel=id;renderDay();return;}
