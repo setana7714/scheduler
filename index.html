@@ -85,10 +85,11 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px}
     </div>
 
     <button id="micBtn" class="mic" onclick="voice()">🎤 눌러서 말하기</button>
+    <div id="live" style="display:none;margin-top:10px;padding:12px;border-radius:12px;background:var(--bg);border:2px solid var(--fam);font-size:17px;line-height:1.5;min-height:48px"></div>
     <div id="draftBar" class="row" style="display:none;margin-top:8px">
-      <button onclick="finishDraft()">✅ 입력 완료</button>
+      <button onclick="finishDraft()" style="flex:1;padding:16px;font-size:17px;background:var(--ok);color:#fff">✅ 녹음 완료</button>
       <button class="ghost" onclick="cancelPending()">취소</button>
-      <span class="hint" style="margin:0">"입력 완료"라고 말해도 됩니다. "마지막 일정 지워"도 가능합니다.</span>
+      <span class="hint" style="margin:0;width:100%">"입력 완료"라고 말해도 됩니다. "마지막 일정 지워"도 가능합니다.</span>
     </div>
     <label class="hint" style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="voiceOut" checked onchange="localStorage.setItem('voiceOut',this.checked)"> 음성으로 안내 받기</label>
 
@@ -281,10 +282,13 @@ function handleDraftSpeech(t){
   handleInput(t);
 }
 function finishDraft(){
-  draftMode=false;draftDate=null;updateDraftBar();
+  if(rec){finishing=true;draftMode=false;updateDraftBar();try{rec.stop();}catch(e){runFinish();}return;}
+  draftMode=false;updateDraftBar();runFinish();
+}
+function runFinish(){
+  finishing=false;draftMode=false;draftDate=null;updateDraftBar();hideLive();
   if(!pending.length){note('입력된 일정이 없습니다.');speak('입력된 일정이 없습니다.');return;}
-  sortPending();
-  showConfirm();
+  sortPending();showConfirm();
 }
 function updateDraftBar(){
   $('#draftBar').style.display=draftMode?'flex':'none';
@@ -365,22 +369,43 @@ function answerQuery(text){
 }
 
 /* ---------- 음성 입력 ---------- */
+let rec=null,finishing=false,tmr=null;
+function showLive(t){const l=$('#live');l.style.display='block';l.textContent=t;}
+function hideLive(){const l=$('#live');l.style.display='none';l.textContent='';}
 function listen(onText){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(!SR){note('이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 또는 Safari를 사용해 주세요.');return;}
+  if(rec)return;
   const btn=$('#micBtn');
+  let text='',delivered=false,sec=0;
   try{
-    const r=new SR();
-    r.lang='ko-KR';r.interimResults=false;r.maxAlternatives=1;
-    r.onstart=()=>{btn.classList.add('listening');btn.textContent='🎙️ 듣고 있어요… 말씀해 주세요';};
-    r.onresult=e=>onText(e.results[0][0].transcript);
+    const r=new SR();rec=r;
+    r.lang='ko-KR';r.interimResults=true;r.maxAlternatives=1;
+    const label=()=>{btn.textContent=`🎙️ 듣고 있어요 (${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')})`;};
+    r.onstart=()=>{btn.classList.add('listening');label();showLive('말씀해 주세요… (인식된 글자가 여기에 나타납니다)');
+      tmr=setInterval(()=>{sec++;label();},1000);};
+    r.onresult=e=>{
+      text='';for(let i=0;i<e.results.length;i++)text+=e.results[i][0].transcript;
+      showLive('🗣 '+text);
+    };
     r.onerror=e=>{
       const map={'not-allowed':'마이크 권한이 꺼져 있습니다. 브라우저 설정에서 마이크를 허용해 주세요.','no-speech':'말소리가 들리지 않았습니다. 다시 눌러 주세요.','network':'음성 인식 서버에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.','audio-capture':'마이크를 찾을 수 없습니다.'};
       note(map[e.error]||'음성 인식에 실패했습니다. 다시 시도해 주세요.');
     };
-    r.onend=()=>{btn.classList.remove('listening');btn.textContent=draftMode?'🎙️ 계속 말씀하세요':'🎤 눌러서 말하기';};
+    r.onend=()=>{
+      clearInterval(tmr);rec=null;btn.classList.remove('listening');
+      btn.textContent=draftMode?'🎤 다시 눌러 이어서 말하기':'🎤 눌러서 말하기';
+      const t=text.trim();
+      if(finishing){
+        if(t){const items=buildItems(t.replace(/(입력\s*완료|녹음\s*완료|완료)/g,''));pending=pending.concat(items);sortPending();}
+        runFinish();return;
+      }
+      if(!t){note('아무것도 듣지 못했습니다. 마이크 버튼을 눌러 다시 말씀해 주세요.');hideLive();return;}
+      if(!draftMode)hideLive();
+      onText(t);
+    };
     r.start();
-  }catch(e){note('음성 인식을 시작할 수 없습니다.');}
+  }catch(e){rec=null;note('음성 인식을 시작할 수 없습니다.');}
 }
 function voice(){
   fromVoice=true;
